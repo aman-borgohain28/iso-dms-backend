@@ -4,10 +4,11 @@ from sqlalchemy import func
 from typing import List, Optional
 from app.database import get_db
 from app.models import User, AuditLog
-from app.schemas import UserOut, UserRoleUpdate
+from app.schemas import UserOut, UserRoleUpdate, AuditLogsResponse
 from app.auth.dependencies import require_role
 
 router = APIRouter(prefix="/admin", tags=["Admin Operations"])
+api_router = APIRouter(prefix="/api/admin", tags=["Admin Operations"])
 
 @router.get("/users/pending", response_model=List[UserOut])
 def get_pending_users(
@@ -224,3 +225,111 @@ def restore_user(
     db.refresh(user)
     
     return user
+
+
+@router.delete("/users/{id}/permanent", status_code=status.HTTP_204_NO_CONTENT)
+def permanently_delete_user(
+    id: int,
+    current_user: User = Depends(require_role("Admin")),
+    db: Session = Depends(get_db),
+):
+    # Safeguard 1: No self-action
+    if current_user.id == id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="CANNOT_MODIFY_SELF",
+        )
+
+    user = db.query(User).filter(User.id == id, User.is_active == False).first()
+    if not user:
+        raise HTTPException(
+            status_code=404,
+            detail="User not found or is not deactivated.",
+        )
+
+    # Safeguard 2: Block hard-delete if this is the last Admin
+    if user.role == "Admin":
+        admin_count = db.query(func.count(User.id)).filter(
+            User.role == "Admin", User.is_active == True
+        ).scalar()
+        if admin_count <= 0:
+            # No active admins at all — this deactivated admin may be the only one ever
+            # Count all admins including deactivated
+            total_admin_count = db.query(func.count(User.id)).filter(
+                User.role == "Admin"
+            ).scalar()
+            if total_admin_count <= 1:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="CANNOT_DELETE_LAST_ADMIN",
+                )
+
+    user_name = user.name
+    user_email = user.email
+    user_role = user.role
+
+    # Hard delete — audit logs survive via SET NULL on user_id FK
+    db.delete(user)
+
+    audit = AuditLog(
+        user_id=current_user.id,
+        action="USER_PERMANENT_DELETE",
+        detail=f"Permanently deleted deactivated account for {user_name} ({user_email}, role: {user_role}).",
+    )
+    db.add(audit)
+    db.commit()
+
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/audit-logs", response_model=AuditLogsResponse)
+@api_router.get("/audit-logs", response_model=AuditLogsResponse)
+def get_audit_logs(
+    page: int = 1,
+    per_page: int = 50,
+    action: Optional[str] = None,
+    email: Optional[str] = None,
+    current_user: User = Depends(require_role("Admin")),
+    db: Session = Depends(get_db)
+):
+    offset = (page - 1) * per_page
+    
+    query = db.query(AuditLog)
+    
+    if action:
+        query = query.filter(AuditLog.action == action)
+        
+    if email:
+        query = query.outerjoin(User).filter(
+            (User.email == email) | (AuditLog.detail.like(f"%{email}%"))
+        )
+        
+    total = query.count()
+    
+    logs = query.order_by(AuditLog.created_at.desc()).offset(offset).limit(per_page).all()
+    
+    items = []
+    for log in logs:
+        user_identity = "System"
+        if log.user:
+            user_identity = log.user.email
+        else:
+            import re
+            match = re.search(r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b', log.detail or '')
+            if match:
+                user_identity = match.group(0)
+                
+        items.append({
+            "id": log.id,
+            "timestamp": log.created_at.isoformat() if log.created_at else None,
+            "user_identity": user_identity,
+            "action": log.action,
+            "details": log.detail
+        })
+        
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "per_page": per_page
+    }

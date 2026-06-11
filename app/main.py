@@ -1,4 +1,10 @@
 import os
+from dotenv import load_dotenv
+load_dotenv()
+
+from app.observability import init_sentry
+init_sentry()
+
 from fastapi import FastAPI, Depends, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
@@ -10,7 +16,8 @@ from app.schemas import DashboardStatsOut
 from app.auth.dependencies import get_current_user
 from app.auth.router import router as auth_router
 from app.routers.projects import router as projects_router
-from app.routers.admin import router as admin_router
+from app.routers.admin import router as admin_router, api_router as admin_api_router
+from app.routers.feedback import router as feedback_router
 from app.seed import seed_db
 
 app = FastAPI(
@@ -45,6 +52,8 @@ def on_startup():
 app.include_router(auth_router)
 app.include_router(projects_router)
 app.include_router(admin_router)
+app.include_router(admin_api_router)
+app.include_router(feedback_router)
 
 @app.get("/")
 def read_root():
@@ -60,8 +69,8 @@ def get_dashboard_stats(
     db: Session = Depends(get_db)
 ):
     # Retrieve user role context
-    if current_user.role in ["Manager", "Admin"]:
-        # Manager/Admin see global totals
+    if current_user.role in ["Admin"]:
+        # Admin sees global totals
         total_projects = db.query(func.count(Project.id)).scalar()
         
         pending_docs = db.query(func.count(DocumentInstance.id)).filter(

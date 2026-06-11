@@ -1,6 +1,6 @@
 import datetime
 from typing import List, Optional
-from sqlalchemy import String, Text, Boolean, DateTime, ForeignKey, UniqueConstraint, func
+from sqlalchemy import Column, Integer, String, Text, Boolean, DateTime, ForeignKey, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.database import Base
 
@@ -11,7 +11,7 @@ class User(Base):
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     email: Mapped[str] = mapped_column(String(100), unique=True, index=True, nullable=False)
     hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
-    role: Mapped[str] = mapped_column(String(20), nullable=False, default="Team Member")  # Team Member, Team Lead, Manager, Admin
+    role: Mapped[str] = mapped_column(String(20), nullable=False, default="Team Member")  # Team Member, Team Lead, Admin
     is_approved: Mapped[bool] = mapped_column(Boolean, default=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime, default=func.now())
@@ -27,10 +27,14 @@ class Project(Base):
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    project_number: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    start_date: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)  # stored as ISO date string e.g. "2026-01-15"
+    project_type: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)  # "delivery" or "support"
     template_set: Mapped[str] = mapped_column(String(50), nullable=False)
     onedrive_folder_id: Mapped[str] = mapped_column(String(100), nullable=False)
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime, default=func.now())
+    is_provisioning: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     # Relationships
     creator = relationship("User", back_populates="created_projects")
@@ -43,6 +47,7 @@ class ProjectMember(Base):
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    project_role: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)  # e.g. "Team Lead", "Project Manager", "Subject Matter Expert", or custom
 
     # Relationships
     project = relationship("Project", back_populates="members")
@@ -61,7 +66,11 @@ class DocumentInstance(Base):
     onedrive_file_id: Mapped[str] = mapped_column(String(100), nullable=False)
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")  # pending, in_progress, completed
     web_view_url: Mapped[str] = mapped_column(String(255), nullable=False)
+    is_recurring_folder: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    folder_name: Mapped[Optional[str]] = mapped_column(String(150), nullable=True)
     updated_at: Mapped[datetime.datetime] = mapped_column(DateTime, default=func.now(), onupdate=func.now())
+    updated_by_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    updated_by_name = Column(String(100), nullable=True)
 
     # Relationships
     project = relationship("Project", back_populates="documents")
@@ -85,3 +94,18 @@ class TemplateMetadata(Base):
     template_set: Mapped[str] = mapped_column(String(50), nullable=False)  # e.g., ISO 9001, ISO 27001
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+class Feedback(Base):
+    __tablename__ = "feedback"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    submitted_by_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    submitted_by_email: Mapped[str] = mapped_column(String(100), nullable=False)
+    category: Mapped[str] = mapped_column(String(50), nullable=False, default="general")
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="new")
+    admin_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime, default=func.now())
+    updated_at: Mapped[datetime.datetime] = mapped_column(DateTime, default=func.now(), onupdate=func.now())
+

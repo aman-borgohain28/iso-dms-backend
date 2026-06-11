@@ -4,12 +4,12 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import User
 from app.auth.security import decode_access_token
+from app.observability import set_user_context
 
 ROLE_HIERARCHY = {
     "Team Member": 1,
     "Team Lead": 2,
-    "Manager": 3,
-    "Admin": 4
+    "Admin": 3
 }
 
 async def get_current_user(
@@ -56,13 +56,14 @@ async def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Account is no longer active."
         )
-        
+
+    set_user_context(user.id, user.role)
     return user
 
 def require_role(required_role: str):
     """
     Enforces a hierarchical RBAC boundary.
-    Hierarchy: Team Member < Team Lead < Manager < Admin
+    Hierarchy: Team Member < Team Lead < Admin
     """
     def role_dependency(current_user: User = Depends(get_current_user)) -> User:
         user_weight = ROLE_HIERARCHY.get(current_user.role, 0)
