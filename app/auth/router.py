@@ -119,7 +119,7 @@ def microsoft_callback(
     2. Fetch Entra user profile.
     3. Upsert the User row (create if first login, find if returning).
     4. Issue our JWT cookie.
-    5. Redirect to /pending if not yet approved, else /dashboard.
+    5. Redirect to /dashboard (SSO users are approved automatically on first login).
     """
     from fastapi.responses import RedirectResponse as RR
 
@@ -148,7 +148,7 @@ def microsoft_callback(
     user = db.query(User).filter(User.email == email).first()
 
     if user is None:
-        # First login — create unapproved account
+        # First login — create account with immediate access (SSO auto-approval)
         user = User(
             name=name,
             email=email,
@@ -164,7 +164,7 @@ def microsoft_callback(
         audit = AuditLog(
             user_id=user.id,
             action="USER_REGISTER",
-            detail=f"First SSO login for {name} ({email}). Account pending approval.",
+            detail=f"First SSO login for {name} ({email}). Account created and activated automatically.",
         )
         db.add(audit)
         db.commit()

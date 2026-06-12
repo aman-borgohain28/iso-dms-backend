@@ -10,68 +10,7 @@ from app.auth.dependencies import require_role
 router = APIRouter(prefix="/admin", tags=["Admin Operations"])
 api_router = APIRouter(prefix="/api/admin", tags=["Admin Operations"])
 
-@router.get("/users/pending", response_model=List[UserOut])
-def get_pending_users(
-    current_user: User = Depends(require_role("Admin")),
-    db: Session = Depends(get_db)
-):
-    pending = db.query(User).filter(User.is_approved == False, User.is_active == True).all()
-    return pending
-
-@router.patch("/users/{id}/approve")
-def approve_user(
-    id: int,
-    current_user: User = Depends(require_role("Admin")),
-    db: Session = Depends(get_db)
-):
-    user = db.query(User).filter(User.id == id, User.is_active == True).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found or is deactivated.")
-        
-    if user.is_approved:
-        return {"message": f"User {user.name} is already approved."}
-        
-    user.is_approved = True
-    
-    # Audit log
-    audit = AuditLog(
-        user_id=current_user.id,
-        action="USER_APPROVE",
-        detail=f"Approved user registration for {user.name} ({user.email}) as role '{user.role}'."
-    )
-    db.add(audit)
-    db.commit()
-    
-    return {"message": f"User {user.name} has been successfully approved."}
-
-@router.patch("/users/{id}/reject")
-def reject_user(
-    id: int,
-    current_user: User = Depends(require_role("Admin")),
-    db: Session = Depends(get_db)
-):
-    user = db.query(User).filter(User.id == id).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found.")
-        
-    user_name = user.name
-    user_email = user.email
-    
-    # Delete the user registration to clean up local resources
-    db.delete(user)
-    
-    # Audit log
-    audit = AuditLog(
-        user_id=current_user.id,
-        action="USER_REJECT",
-        detail=f"Rejected registration request for {user_name} ({user_email})."
-    )
-    db.add(audit)
-    db.commit()
-    
-    return {"message": f"Registration request for {user_name} rejected and deleted."}
-
-# Additional general endpoint helper to list all approved users for multi-select project members dropdown
+# Endpoint to list all active approved users for multi-select project members dropdown
 @router.get("/users/approved", response_model=List[UserOut])
 def get_approved_users(
     current_user: User = Depends(require_role("Team Lead")),
@@ -85,7 +24,7 @@ def get_approved_users(
     ).all()
     return users
 
-# --- NEW ACTIVE USER MANAGEMENT ENDPOINTS ---
+# --- USER MANAGEMENT ENDPOINTS ---
 
 @router.get("/users", response_model=List[UserOut])
 def get_active_users(

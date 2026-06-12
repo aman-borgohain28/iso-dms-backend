@@ -43,7 +43,8 @@ async def get_current_user(
             detail="Authenticated user no longer exists."
         )
     
-    # Enforce active approval gate
+    # Guard against any local (break-glass) account that has is_approved=False.
+    # SSO users are auto-approved on first login and will never hit this.
     if not user.is_approved:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
