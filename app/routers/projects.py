@@ -1,4 +1,5 @@
 from datetime import datetime
+import logging
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from sqlalchemy import func, case
@@ -9,6 +10,8 @@ from app.models import User, Project, ProjectMember, DocumentInstance, AuditLog
 from app.schemas import ProjectCreate, ProjectOut, ProjectDetailOut, DocumentOut, ProjectMemberAdd, ProjectMemberRoleUpdate, DocumentStatusUpdate, DocumentRename, BulkStatusUpdate
 from app.auth.dependencies import get_current_user, require_role
 from app.services.storage import StorageService, get_storage_service
+
+logger = logging.getLogger("app.projects")
 
 router = APIRouter(prefix="/projects", tags=["Projects"])
 
@@ -83,11 +86,18 @@ def _provision_project(
     """
     try:
         copied_files = storage_service.copy_templates(folder_id, template_set)
-        storage_service.grant_permissions(folder_id, emails_to_grant)
-
+        
         project = db.query(Project).filter(Project.id == project_id).first()
         if not project:
             return
+
+        # Fetch active admin users
+        admin_users = db.query(User).filter(User.role == "Admin", User.is_active == True).all()
+        always_invite = {project.creator.email} | {u.email for u in admin_users}
+        
+        # Filter emails_to_grant to only contain owner + admins
+        filtered_emails = [email for email in emails_to_grant if email in always_invite]
+        storage_service.grant_permissions(folder_id, filtered_emails)
 
         for file_info in copied_files:
             doc = DocumentInstance(
@@ -105,7 +115,7 @@ def _provision_project(
         db.commit()
 
     except Exception as e:
-        print(f"[Provisioning] Error for project {project_id}: {e}")
+        logger.error(f"[Provisioning] Error for project {project_id}: {e}")
         # Mark provisioning failed — set is_provisioning=False so UI doesn't spin forever
         try:
             project = db.query(Project).filter(Project.id == project_id).first()
@@ -341,8 +351,15 @@ def add_project_member(
     )
     db.add(new_member)
     
-    # Sync OneDrive mock permissions (granting access to new email)
-    storage_service.grant_permissions(project.onedrive_folder_id, [user_to_add.email])
+    # Sync OneDrive permissions (only for Admins as a safety net)
+    if user_to_add.role == "Admin":
+        storage_service.grant_permissions(project.onedrive_folder_id, [user_to_add.email])
+        
+    # Always defensively add the user to the access group
+    try:
+        storage_service.add_user_to_access_group(user_to_add.email)
+    except Exception as e:
+        logger.error(f"[Add Member] Failed to add user {user_to_add.email} to access group: {e}")
     
     # Audit log
     audit = AuditLog(

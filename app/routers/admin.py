@@ -1,3 +1,4 @@
+import logging
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.orm import Session
 from sqlalchemy import func
@@ -6,6 +7,9 @@ from app.database import get_db
 from app.models import User, AuditLog
 from app.schemas import UserOut, UserRoleUpdate, AuditLogsResponse
 from app.auth.dependencies import require_role
+from app.services.storage import get_storage_service
+
+logger = logging.getLogger("app.admin")
 
 router = APIRouter(prefix="/admin", tags=["Admin Operations"])
 api_router = APIRouter(prefix="/api/admin", tags=["Admin Operations"])
@@ -125,6 +129,12 @@ def delete_user(
     db.add(audit)
     db.commit()
     
+    try:
+        storage = get_storage_service()
+        storage.remove_user_from_access_group(user.email)
+    except Exception as e:
+        logger.error(f"[User Deactivate] Failed to remove user {user.email} from access group: {e}")
+
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 @router.get("/users/deactivated", response_model=List[UserOut])
@@ -163,6 +173,12 @@ def restore_user(
     db.commit()
     db.refresh(user)
     
+    try:
+        storage = get_storage_service()
+        storage.add_user_to_access_group(user.email)
+    except Exception as e:
+        logger.error(f"[User Restore] Failed to add user {user.email} to access group: {e}")
+
     return user
 
 
@@ -217,6 +233,12 @@ def permanently_delete_user(
     )
     db.add(audit)
     db.commit()
+
+    try:
+        storage = get_storage_service()
+        storage.remove_user_from_access_group(user_email)
+    except Exception as e:
+        logger.error(f"[User Permanent Delete] Failed to remove user {user_email} from access group: {e}")
 
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 

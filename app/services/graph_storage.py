@@ -1,10 +1,13 @@
 import os
 import time
 import threading
+import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import httpx
 import msal
 from app.services.storage import StorageService
+
+logger = logging.getLogger("app.graph_storage")
 
 TENANT_ID        = os.getenv("AZURE_TENANT_ID")
 CLIENT_ID        = os.getenv("AZURE_CLIENT_ID")
@@ -12,6 +15,7 @@ CLIENT_SECRET    = os.getenv("AZURE_CLIENT_SECRET")
 SITE_ID          = os.getenv("SHAREPOINT_SITE_ID")
 DRIVE_ID         = os.getenv("SHAREPOINT_DRIVE_ID")
 TEMPLATES_FOLDER = os.getenv("SHAREPOINT_TEMPLATES_FOLDER", "_Templates")
+ISO_DMS_GROUP_ID = os.getenv("ISO_DMS_GROUP_ID")
 
 GRAPH_BASE = "https://graph.microsoft.com/v1.0"
 SCOPES     = ["https://graph.microsoft.com/.default"]
@@ -294,12 +298,81 @@ class GraphStorageService(StorageService):
                 res = self._http_client.post(url, json=payload, headers=self._headers())
                 res.raise_for_status()
             except Exception as e:
-                print(f"[GraphStorageService] Failed to grant permissions for {email}: {e}")
+                logger.error(f"[GraphStorageService] Failed to grant permissions for {email}: {e}")
 
         with ThreadPoolExecutor(max_workers=min(len(real_emails), 5)) as executor:
             futures = [executor.submit(_grant_one, email) for email in real_emails]
             for f in as_completed(futures):
                 f.result()
+
+    def add_user_to_access_group(self, email: str) -> None:
+        if not ISO_DMS_GROUP_ID:
+            logger.warning("[GraphStorageService] ISO_DMS_GROUP_ID is not set. Skipping add_user_to_access_group.")
+            return
+
+        if email.endswith("@demo.com") or email.endswith("@demo.local"):
+            logger.info(f"[GraphStorageService] Skipping add_user_to_access_group for demo email: {email}")
+            return
+
+        try:
+            # 1. Resolve user ID from email
+            user_url = f"{GRAPH_BASE}/users/{email}"
+            res = self._http_client.get(user_url, headers=self._headers())
+            if res.status_code == 404:
+                logger.error(f"[GraphStorageService] User {email} not found in Entra ID.")
+                return
+            res.raise_for_status()
+            user_id = res.json()["id"]
+
+            # 2. Add member to group
+            group_url = f"{GRAPH_BASE}/groups/{ISO_DMS_GROUP_ID}/members/$ref"
+            payload = {"@odata.id": f"https://graph.microsoft.com/v1.0/directoryObjects/{user_id}"}
+            res = self._http_client.post(group_url, json=payload, headers=self._headers())
+            
+            if res.status_code == 400:
+                err_data = res.json()
+                err_code = err_data.get("error", {}).get("code", "")
+                err_msg = err_data.get("error", {}).get("message", "")
+                if err_code == "Request_BadRequest" and "already exist" in err_msg.lower():
+                    logger.info(f"[GraphStorageService] User {email} is already a member of group {ISO_DMS_GROUP_ID}.")
+                    return
+                
+            res.raise_for_status()
+            logger.info(f"[GraphStorageService] Successfully added user {email} to group {ISO_DMS_GROUP_ID}.")
+        except Exception as e:
+            logger.error(f"[GraphStorageService] Failed to add user {email} to access group: {e}")
+
+    def remove_user_from_access_group(self, email: str) -> None:
+        if not ISO_DMS_GROUP_ID:
+            logger.warning("[GraphStorageService] ISO_DMS_GROUP_ID is not set. Skipping remove_user_from_access_group.")
+            return
+
+        if email.endswith("@demo.com") or email.endswith("@demo.local"):
+            logger.info(f"[GraphStorageService] Skipping remove_user_from_access_group for demo email: {email}")
+            return
+
+        try:
+            # 1. Resolve user ID from email
+            user_url = f"{GRAPH_BASE}/users/{email}"
+            res = self._http_client.get(user_url, headers=self._headers())
+            if res.status_code == 404:
+                logger.info(f"[GraphStorageService] User {email} not found in Entra ID (treating remove as success).")
+                return
+            res.raise_for_status()
+            user_id = res.json()["id"]
+
+            # 2. Delete member reference
+            member_url = f"{GRAPH_BASE}/groups/{ISO_DMS_GROUP_ID}/members/{user_id}/$ref"
+            res = self._http_client.delete(member_url, headers=self._headers())
+            
+            if res.status_code == 404:
+                logger.info(f"[GraphStorageService] User {email} was not a member of group {ISO_DMS_GROUP_ID} or already removed.")
+                return
+
+            res.raise_for_status()
+            logger.info(f"[GraphStorageService] Successfully removed user {email} from group {ISO_DMS_GROUP_ID}.")
+        except Exception as e:
+            logger.error(f"[GraphStorageService] Failed to remove user {email} from access group: {e}")
 
     def get_web_view_url(self, file_id: str) -> str:
         url = f"{GRAPH_BASE}/drives/{DRIVE_ID}/items/{file_id}?$select=webUrl"

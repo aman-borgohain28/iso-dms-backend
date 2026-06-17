@@ -1,5 +1,6 @@
 import os
 import secrets
+import logging
 from fastapi import APIRouter, Depends, HTTPException, Response, status, Request
 from sqlalchemy.orm import Session
 from app.database import get_db
@@ -8,6 +9,9 @@ from app.schemas import UserLogin, UserOut
 from app.auth.security import get_password_hash, verify_password, create_access_token
 from app.auth.dependencies import get_current_user
 from app.auth.microsoft import get_auth_url, exchange_code, get_entra_user
+from app.services.storage import get_storage_service
+
+logger = logging.getLogger("app.auth")
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -160,6 +164,12 @@ def microsoft_callback(
         db.add(user)
         db.commit()
         db.refresh(user)
+
+        try:
+            storage = get_storage_service()
+            storage.add_user_to_access_group(user.email)
+        except Exception as e:
+            logger.error(f"[SSO Callback] Failed to add new user {user.email} to access group: {e}")
 
         audit = AuditLog(
             user_id=user.id,

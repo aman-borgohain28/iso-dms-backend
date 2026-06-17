@@ -48,6 +48,14 @@ class StorageService(Protocol):
         """Copies an existing file within the same subfolder with a new version filename. Returns dict with onedrive_file_id and web_view_url."""
         ...
 
+    def add_user_to_access_group(self, email: str) -> None:
+        """Adds a user to the Entra security group to grant SharePoint access."""
+        ...
+
+    def remove_user_from_access_group(self, email: str) -> None:
+        """Removes a user from the Entra security group to revoke SharePoint access."""
+        ...
+
 class MockStorageService:
     def create_project_folder(self, project_name: str) -> str:
         # Generates a realistic OneDrive mock folder ID
@@ -140,6 +148,12 @@ class MockStorageService:
             "onedrive_file_id": file_id,
             "web_view_url": self.get_web_view_url(file_id),
         }
+
+    def add_user_to_access_group(self, email: str) -> None:
+        print(f"[MOCK STORAGE] Adding user '{email}' to security group")
+
+    def remove_user_from_access_group(self, email: str) -> None:
+        print(f"[MOCK STORAGE] Removing user '{email}' from security group")
 
 # Dependency injection provider helper
 def get_storage_service() -> StorageService:
