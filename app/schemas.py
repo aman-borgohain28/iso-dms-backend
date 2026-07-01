@@ -67,6 +67,14 @@ class ProjectCreate(BaseModel):
     template_set: str = Field(...)
     members: List[ProjectMemberInput] = []
 
+class ProjectUpdate(BaseModel):
+    name: Optional[str] = Field(None, min_length=3, max_length=100)
+    description: Optional[str] = None
+    project_number: Optional[str] = None
+    start_date: Optional[str] = None
+    project_type: Optional[str] = None
+    template_set: Optional[str] = None
+
 class ProjectOut(BaseModel):
     id: int
     name: str

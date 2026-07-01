@@ -35,6 +35,14 @@ class StorageService(Protocol):
         """Renames a file in storage. No-op on mock; calls Graph PATCH on the real service."""
         ...
 
+    def rename_folder(self, folder_id: str, new_name: str) -> None:
+        """Renames a folder in storage. No-op on mock; calls Graph PATCH on the real service."""
+        ...
+
+    def list_folder_items(self, folder_id: str) -> list[dict]:
+        """Lists items inside a remote folder. Returns a list of dicts (id, name, is_folder, web_view_url)."""
+        ...
+
     def copy_recurring_template(self, project_folder_id: str, subfolder_name: str, template_set: str, original_filename: str, new_filename: str) -> dict:
         """Copies a recurring template from the master _Templates folder into the project subfolder with a new filename. Returns file details dict."""
         ...
@@ -122,6 +130,13 @@ class MockStorageService:
 
     def rename_file(self, file_id: str, new_name: str) -> None:
         print(f"[MOCK STORAGE] Renamed file {file_id} to '{new_name}'")
+
+    def rename_folder(self, folder_id: str, new_name: str) -> None:
+        print(f"[MOCK STORAGE] Renamed folder {folder_id} to '{new_name}'")
+
+    def list_folder_items(self, folder_id: str) -> list[dict]:
+        print(f"[MOCK STORAGE] Listed folder items for {folder_id}")
+        return []
 
     def copy_recurring_template(self, project_folder_id: str, subfolder_name: str, template_set: str, original_filename: str, new_filename: str) -> dict:
         file_id = f"mock-file-{uuid.uuid4()}"

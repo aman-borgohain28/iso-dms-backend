@@ -75,6 +75,10 @@ class DocumentInstance(Base):
     # Relationships
     project = relationship("Project", back_populates="documents")
 
+    __table_args__ = (
+        UniqueConstraint("project_id", "onedrive_file_id", name="uq_project_document"),
+    )
+
 class AuditLog(Base):
     __tablename__ = "audit_logs"
 

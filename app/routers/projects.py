@@ -3,11 +3,12 @@ import logging
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from sqlalchemy import func, case
+from sqlalchemy.exc import IntegrityError
 from typing import List
 from pydantic import BaseModel
 from app.database import get_db
 from app.models import User, Project, ProjectMember, DocumentInstance, AuditLog
-from app.schemas import ProjectCreate, ProjectOut, ProjectDetailOut, DocumentOut, ProjectMemberAdd, ProjectMemberRoleUpdate, DocumentStatusUpdate, DocumentRename, BulkStatusUpdate
+from app.schemas import ProjectCreate, ProjectOut, ProjectDetailOut, DocumentOut, ProjectMemberAdd, ProjectMemberRoleUpdate, DocumentStatusUpdate, DocumentRename, BulkStatusUpdate, ProjectUpdate
 from app.auth.dependencies import get_current_user, require_role
 from app.services.storage import StorageService, get_storage_service
 
@@ -218,10 +219,81 @@ def create_project(
         completed_document_count=0
     )
 
+def _sync_new_documents_from_sharepoint(project: Project, db: Session, storage_service: StorageService) -> None:
+    try:
+        # Query all existing DocumentInstance rows for this project once.
+        existing_docs = db.query(DocumentInstance).filter(DocumentInstance.project_id == project.id).all()
+        existing_file_ids = {d.onedrive_file_id for d in existing_docs}
+        existing_folder_names = {d.folder_name for d in existing_docs if d.is_recurring_folder and d.folder_name}
+
+        top_level_items = storage_service.list_folder_items(project.onedrive_folder_id)
+        
+        synced_documents = []
+
+        for item in top_level_items:
+            # 1. Root level files
+            if not item["is_folder"]:
+                if item["id"] not in existing_file_ids:
+                    doc = DocumentInstance(
+                        project_id=project.id,
+                        name=item["name"],
+                        onedrive_file_id=item["id"],
+                        status="pending",
+                        web_view_url=item["web_view_url"],
+                        is_recurring_folder=False,
+                        folder_name=None
+                    )
+                    try:
+                        db.add(doc)
+                        db.commit()
+                        db.refresh(doc)
+                        synced_documents.append(f"'{item['name']}' (root)")
+                    except IntegrityError:
+                        db.rollback()
+            # 2. Existing recurring folders
+            else:
+                if item["name"] in existing_folder_names:
+                    subfolder_items = storage_service.list_folder_items(item["id"])
+                    for sub_item in subfolder_items:
+                        if not sub_item["is_folder"]:
+                            if sub_item["id"] not in existing_file_ids:
+                                doc = DocumentInstance(
+                                    project_id=project.id,
+                                    name=sub_item["name"],
+                                    onedrive_file_id=sub_item["id"],
+                                    status="pending",
+                                    web_view_url=sub_item["web_view_url"],
+                                    is_recurring_folder=True,
+                                    folder_name=item["name"]
+                                )
+                                try:
+                                    db.add(doc)
+                                    db.commit()
+                                    db.refresh(doc)
+                                    synced_documents.append(f"'{sub_item['name']}' (into recurring folder '{item['name']}')")
+                                except IntegrityError:
+                                    db.rollback()
+
+        # Write audit log if any new files were successfully committed
+        if synced_documents:
+            detail_msg = f"Synced {len(synced_documents)} new document(s) from SharePoint in project '{project.name}': " + ", ".join(synced_documents)
+            audit = AuditLog(
+                user_id=None,  # system-triggered
+                action="DOCUMENTS_SYNCED_FROM_SHAREPOINT",
+                detail=detail_msg
+            )
+            db.add(audit)
+            db.commit()
+
+    except Exception as e:
+        logger.warning(f"[Sync] SharePoint sync failed for project {project.id}: {e}")
+        db.rollback()
+
 @router.get("/{id}", response_model=ProjectDetailOut)
 def get_project_details(
     id: int,
     current_user: User = Depends(get_current_user),
+    storage_service: StorageService = Depends(get_storage_service),
     db: Session = Depends(get_db)
 ):
     project = db.query(Project).filter(Project.id == id).first()
@@ -240,6 +312,10 @@ def get_project_details(
             detail="Access denied. You are not a member of this project."
         )
     
+    # Sync new documents from SharePoint
+    if not project.is_provisioning:
+        _sync_new_documents_from_sharepoint(project, db, storage_service)
+
     # Fetch members details
     associations = db.query(ProjectMember).filter(ProjectMember.project_id == id).all()
 
@@ -598,6 +674,126 @@ def delete_project(
 
     db.commit()
     return None
+
+@router.patch("/{project_id}", response_model=ProjectDetailOut)
+def update_project(
+    project_id: int,
+    payload: ProjectUpdate,
+    current_user: User = Depends(get_current_user),
+    storage_service: StorageService = Depends(get_storage_service),
+    db: Session = Depends(get_db),
+):
+    # 1. Look up project
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found.")
+
+    # 2. Auth check
+    is_global_admin = current_user.role == "Admin"
+    is_team_lead_member = current_user.role == "Team Lead" and db.query(ProjectMember).filter(
+        ProjectMember.project_id == project_id,
+        ProjectMember.user_id == current_user.id
+    ).first() is not None
+
+    if not (is_global_admin or is_team_lead_member):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="INSUFFICIENT_PRIVILEGES"
+        )
+
+    # 3. Provisioning check
+    if project.is_provisioning:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Project is still being set up — try again once provisioning completes"
+        )
+
+    # 4. Filter update data
+    update_data = payload.model_dump(exclude_unset=True)
+    for field in ["onedrive_folder_id", "created_by", "created_at", "is_provisioning"]:
+        update_data.pop(field, None)
+
+    # 5. Detect changes before mutation
+    changes = []
+    name_changed = False
+
+    for field, value in update_data.items():
+        if isinstance(value, str):
+            value = value.strip()
+        
+        old_value = getattr(project, field)
+        if value != old_value:
+            changes.append(f"{field}: '{old_value}' -> '{value}'")
+            if field == "name":
+                name_changed = True
+
+    # 6. Apply external SharePoint rename BEFORE DB commit
+    if name_changed:
+        new_name = update_data["name"].strip()
+        storage_service.rename_folder(project.onedrive_folder_id, new_name)
+
+    # 7. Apply mutations to DB and create AuditLog if there are changes
+    if changes:
+        for field, value in update_data.items():
+            if isinstance(value, str):
+                value = value.strip()
+            setattr(project, field, value)
+
+        detail_str = "; ".join(changes)
+        if name_changed:
+            detail_str += " (SharePoint folder renamed)"
+
+        audit = AuditLog(
+            user_id=current_user.id,
+            action="PROJECT_UPDATED",
+            detail=detail_str
+        )
+        db.add(audit)
+        db.commit()
+        db.refresh(project)
+
+    # 8. Re-query project with details (matching get_project_details query logic)
+    associations = db.query(ProjectMember).filter(ProjectMember.project_id == project.id).all()
+    all_user_ids = {assoc.user_id for assoc in associations} | {project.created_by}
+    users_by_id = {
+        u.id: u
+        for u in db.query(User).filter(User.id.in_(all_user_ids), User.is_active == True).all()
+    }
+
+    members_data = []
+    for assoc in associations:
+        user_obj = users_by_id.get(assoc.user_id)
+        if user_obj:
+            members_data.append({
+                "user_id": user_obj.id,
+                "name": user_obj.name,
+                "email": user_obj.email,
+                "role": user_obj.role,
+                "project_role": assoc.project_role,
+            })
+
+    creator = users_by_id.get(project.created_by)
+    if creator is None:
+        creator = db.query(User).filter(User.id == project.created_by).first()
+
+    documents_data = db.query(DocumentInstance).filter(DocumentInstance.project_id == project.id).all()
+
+    return {
+        "id": project.id,
+        "name": project.name,
+        "description": project.description,
+        "project_number": project.project_number,
+        "start_date": project.start_date,
+        "project_type": project.project_type,
+        "template_set": project.template_set,
+        "onedrive_folder_id": project.onedrive_folder_id,
+        "created_by": project.created_by,
+        "created_at": project.created_at,
+        "is_provisioning": project.is_provisioning,
+        "creator": creator,
+        "members": members_data,
+        "documents": documents_data
+    }
 
 @router.patch("/{project_id}/documents/bulk-status", response_model=List[DocumentOut])
 def bulk_update_document_status(

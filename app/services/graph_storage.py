@@ -169,6 +169,29 @@ class GraphStorageService(StorageService):
         res = self._http_client.patch(url, json={"name": new_name}, headers=self._headers())
         res.raise_for_status()
 
+    def rename_folder(self, folder_id: str, new_name: str) -> None:
+        """
+        Renames a folder in SharePoint by patching its name via Microsoft Graph.
+        Since MS Graph treats files and folders both as item types, we call self.rename_file.
+        """
+        self.rename_file(folder_id, new_name)
+
+    def list_folder_items(self, folder_id: str) -> list[dict]:
+        """Lists direct children inside the given SharePoint folder ID."""
+        url = f"{GRAPH_BASE}/drives/{DRIVE_ID}/items/{folder_id}/children"
+        res = self._http_client.get(url, headers=self._headers())
+        res.raise_for_status()
+        items = res.json().get("value", [])
+        return [
+            {
+                "id": item["id"],
+                "name": item["name"],
+                "is_folder": "folder" in item,
+                "web_view_url": item.get("webUrl", ""),
+            }
+            for item in items
+        ]
+
     def convert_to_recurring_folder(self, project_folder_id: str, file_id: str, file_name: str) -> dict:
         """
         Converts a flat file into a recurring folder pattern:
